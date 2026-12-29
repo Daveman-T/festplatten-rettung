@@ -1,0 +1,5 @@
+# Abbilder und Ergebnisse gehoeren nie ins Repository
+*.img
+*.bin
+*.csv
+*_Status.txt
