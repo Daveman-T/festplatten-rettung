@@ -66,7 +66,8 @@ public static class Sucher {
                 if ((DateTime.Now - last).TotalSeconds > 10 || c >= e) { last = DateTime.Now; Stat(ziel, "LAEUFT", c, e, data, rec, funde, t0, cnt); }
             }
         }
-        Stat(ziel, "FERTIG", e, e, data, rec, funde, t0, cnt); SetThreadExecutionState(0x80000000);
+        long fehlt = 0; for (int c = a; c < e; c++) if (map[c] != 1) fehlt++;
+        Stat(ziel, "FERTIG", e, e, data, rec, funde, t0, cnt); if (fehlt > 0) File.AppendAllText(Path.Combine(ziel, "Status.txt"), string.Format("ACHTUNG: {0:N1} von {1:N1} GB dieses Bereichs sind im Abbild nicht oder nur teilweise gesichert und wurden nicht vollstaendig durchsucht\r\n", fehlt / 16384.0, (e - a) / 16384.0), new UTF8Encoding(false)); SetThreadExecutionState(0x80000000);
     }
     static void Stat(string ziel, string x, int c, int e, long d, long r, long fu, DateTime t0, SortedDictionary<string, long> cnt) {
         string s = DateTime.Now + "\r\n" + x + string.Format("\r\nbei {0:N1} von {1:N1} GB, {2:N1} MB/s, NTFS-Eintraege {3}, Funde {4}\r\n", c / 16384.0, e / 16384.0, d / 1048576.0 / Math.Max(1, (DateTime.Now - t0).TotalSeconds), r, fu); foreach (var k in cnt) s += k.Key + ": " + k.Value + "\r\n";

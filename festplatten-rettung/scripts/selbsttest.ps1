@@ -57,5 +57,22 @@ try {
     [IO.File]::WriteAllBytes("$t\ntfs.bin", $q); $verz = @(0..15) + @(512..527) + @(768..799) + @(896)
     & $sicher -TestQuelle "$t\ntfs.bin" -Ziel "$t\v" -Auftrag '1:Verzeichnis' 6>$null; Test-Punkt 'NTFS: nur Inhaltsverzeichnis' (Test-Karte 'v' $verz)
     & $sicher -TestQuelle "$t\ntfs.bin" -TestAusfall (10000 * 4096) -Ziel "$t\b" -Auftrag '1:Belegt' 6>$null; Test-Punkt 'NTFS: nur belegte Bereiche' (Test-Karte 'b' (@(0..15) + @(512..527) + @(625..631) + @(768..799) + @(896)))
+    & $sicher -TestQuelle "$t\ntfs.bin" -TestDefekt ([long](49MB + 4096)), ([long]4096) -Ziel "$t\u" -Auftrag '1:Verzeichnis' 6>$null
+    Test-Punkt 'Defekt im Verzeichnis wird gemeldet' ((Get-Content "$t\u\P1_Status.txt" -Raw) -match 'VERZEICHNIS UNVOLLSTAENDIG: 64 KB' -and (Get-Content "$t\v\P1_Status.txt" -Raw) -match 'VERZEICHNIS FERTIG')
+    & $sicher -TestQuelle "$t\ntfs.bin" -TestDefekt ([long]32MB), ([long]4096) -Ziel "$t\w" -Auftrag '1:Verzeichnis' 6>$null
+    Test-Punkt 'Unlesbarer Verzeichnisanfang wird gemeldet' ((Get-Content "$t\w\P1_Status.txt" -Raw) -match 'VERZEICHNIS NICHT LESBAR')
+
+    & $sicher -TestQuelle "$t\ntfs.bin" -TestDefekt ([long]56MB), ([long]4096) -Ziel "$t\k" -Auftrag '1:Belegt' 6>$null; $k = [IO.File]::ReadAllBytes("$t\k\P1_Karte.bin")
+    Test-Punkt 'Unlesbare Belegungskarte: alles lesen statt aufgeben' ((Get-Content "$t\k\P1_Status.txt" -Raw) -match 'BELEGTE BEREICHE FERTIG' -and $k[896] -eq 4 -and @($k | Where-Object { $_ -ne 1 }).Count -eq 1)
+
+    # Aufhaenger mitten beim Nachlesen in 4 KB: Der Block darf danach nicht als defekt abgehakt sein
+    & $sicher -TestQuelle "$t\gpt.bin" -TestDefekt $defekt -TestAusfall (10MB + 16384) -Ziel "$t\x" -Auftrag '1:Fein' 6>$null; $ist = [IO.File]::ReadAllBytes("$t\x\P1_Abbild.img")
+    Test-Punkt 'Aufhaenger beim Feinlesen kostet keine Daten' ((Get-Summe $ist 0 $groesse) -eq (Get-Summe $soll 0 $groesse))
+
+    # Fehlende Partition: sofort abbrechen statt eine Stunde warten, der naechste Auftrag laeuft weiter
+    $uhr = [Diagnostics.Stopwatch]::StartNew(); & $sicher -TestQuelle "$t\gpt.bin" -Ziel "$t\n" -Auftrag '7:Grob,2:Grob' 6>$null
+    Test-Punkt 'Fehlende Partition wird sofort gemeldet' ($uhr.Elapsed.TotalSeconds -lt 9 -and (Get-Content "$t\n\P7_Abbruch.txt" -Raw) -match 'nicht gefunden' -and (Get-Content "$t\n\P7_Status.txt" -Raw) -match 'ERGEBNIS: ABGEBROCHEN' -and (Get-Content "$t\n\P2_Status.txt" -Raw) -match 'FERTIG')
+    # USB-Adapter teilen den Namen in Hersteller (8 Zeichen) und Produkt
+    Test-Punkt 'Modellname wird erkannt' ([Imager]::Passt('ABC WD40 XYZ-1', 'abc wd40 xyz') -and [Imager]::Passt('ABCDEFGH IJK-1', 'ABCDEFGHIJK') -and [Imager]::Passt('Marke   Modell 5', 'Marke Modell 5') -and -not [Imager]::Passt('Marke Modell 5', 'Modell 6') -and -not [Imager]::Passt('Marke', ' '))
     if ($alle) { 'ALLE TESTS BESTANDEN' } else { 'ES GAB FEHLER, das Programm nicht an einer echten Platte verwenden.'; exit 1 }
 } finally { Remove-Item -LiteralPath $t -Recurse -Force }

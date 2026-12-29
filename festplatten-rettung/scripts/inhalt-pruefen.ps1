@@ -1,4 +1,5 @@
-﻿# Prueft, ob der Inhalt geretteter geloeschter Dateien zur Dateiendung passt. Ohne -Verschieben wird nur gezaehlt.
+﻿# "Anfang passt" heisst nur: Die ersten Bytes gehoeren zur Dateiart. Ob sich die Datei oeffnen laesst, zeigt erst das Oeffnen.
+# Prueft, ob der Inhalt geretteter geloeschter Dateien zur Dateiendung passt. Ohne -Verschieben wird nur gezaehlt.
 # -Verschieben: unpassende Dateien wandern (gleicher Unterordner) nach "<Ordner> (falscher Inhalt)". Es wird nichts geloescht.
 param([Parameter(Mandatory)][string]$Ordner, [switch]$Verschieben)
 $ErrorActionPreference = 'Stop'; $Ordner = (Resolve-Path -LiteralPath $Ordner).ProviderPath.TrimEnd('\')
@@ -44,9 +45,9 @@ public static class Inhalt {
             int k = r == 1 ? 0 : r == 0 ? 1 : 2; s[k]++; s[k + 3] += len; long[] a; if (r >= 0) { if (!z.TryGetValue(e, out a)) z[e] = a = new long[2]; a[k]++; }
             if (r == 0) { string rel = f.Substring(4 + ordner.Length + 1); liste.Add("\"" + rel + "\";" + len + ";" + Hex(b, 12)); if (verschieben) { string nz = @"\\?\" + ziel + "\\" + rel; try { Directory.CreateDirectory(nz.Substring(0, nz.LastIndexOf('\\'))); if (File.Exists(nz)) { fehler++; continue; } File.Move(f, nz); } catch (Exception) { fehler++; } } }
         }
-        File.WriteAllText(@"\\?\" + ziel + "_Liste.csv", "Datei;Bytes;Anfang\r\n" + string.Join("\r\n", liste.ToArray()), new UTF8Encoding(true));
-        var o = new StringBuilder(); o.AppendFormat("{0} Dateien: passt {1} ({2:N1} GB), passt nicht {3} ({4:N1} GB), nicht pruefbar {5} ({6:N1} GB), Fehler {7}\r\n", alle.Count, s[0], s[3] / 1073741824.0, s[1], s[4] / 1073741824.0, s[2], s[5] / 1073741824.0, fehler);
-        foreach (var q in z) o.AppendFormat("{0}: passt {1}, passt nicht {2}\r\n", q.Key, q.Value[0], q.Value[1]); return o.ToString();
+        if (liste.Count > 0) File.WriteAllText(@"\\?\" + ziel + "_Liste.csv", "Datei;Bytes;Anfang\r\n" + string.Join("\r\n", liste.ToArray()), new UTF8Encoding(true));
+        var o = new StringBuilder(); o.AppendFormat("{0} Dateien: Anfang passt {1} ({2:N1} GB), passt nicht {3} ({4:N1} GB), nicht pruefbar {5} ({6:N1} GB), Fehler {7}\r\n", alle.Count, s[0], s[3] / 1073741824.0, s[1], s[4] / 1073741824.0, s[2], s[5] / 1073741824.0, fehler);
+        foreach (var q in z) o.AppendFormat("{0}: Anfang passt {1}, passt nicht {2}\r\n", q.Key, q.Value[0], q.Value[1]); return o.ToString();
     }
 }
 '@

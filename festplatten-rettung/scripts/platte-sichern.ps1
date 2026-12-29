@@ -1,5 +1,5 @@
 ﻿# Sichert Partitionen einer defekten Platte als fortsetzbares Abbild. Oeffnet die Platte nur mit Leserecht. Braucht Administratorrechte.
-#   -Modell   eindeutiger Teil des Modellnamens der DEFEKTEN Platte (siehe platten-anzeigen.ps1)
+#   -Modell   Name der DEFEKTEN Platte wie in platten-anzeigen.ps1 oder ein eindeutiger Teil davon (Leerzeichen sind egal)
 #   -Ziel     Ordner auf einer anderen, gesunden NTFS-Platte
 #   -Auftrag  Schritte "Partition:Modus" in Reihenfolge, z. B. 1:Verzeichnis,1:Belegt,1:Stichprobe,1:3.5-560,2:Fein
 #             Partition 1 = vorderste, 0 = ganze Platte. Modi: Verzeichnis, Belegt (beide nur NTFS), Stichprobe (1 MB je GB),
@@ -20,7 +20,7 @@ $schritte = foreach ($a in ($Auftrag -split ',')) {
     else { throw "Unbekannter Auftrag: $a" }
 }
 if (-not $TestQuelle) {
-    if ($Modell.Trim().Length -lt 3) { throw 'Bitte -Modell der defekten Platte angeben (mindestens 3 Zeichen).' }
+    if (($Modell -replace '\s').Length -lt 3) { throw 'Bitte -Modell der defekten Platte angeben (mindestens 3 Zeichen).' }
     if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')) { throw 'Bitte als Administrator starten.' }
 }
 $Ziel = [IO.Path]::GetFullPath($Ziel)
@@ -58,7 +58,7 @@ public class Imager {
     class Weg : Exception { }
     public long TestKill = -1, Gained = 0; public int Boost = 0, Which = 0; public string Pre = "P1_"; public int SektorGroesse = 512, SampleStart = 0; public double Geduld = 1200; bool zaeh = false; double zaehSeit = 0; long zaehGut = 0; public bool DirOnly = false, Sample = false, ForwardFirst = false, UsedOnly = false; bool[] want = null; string wantName = "Belegte Daten"; public long FromByte = 0, ToByte = 0; public int SampleStep = 16384; bool killed = false;
 
-    // Modellname direkt vom Geraet (IOCTL_STORAGE_QUERY_PROPERTY)
+    // Name direkt vom Geraet (IOCTL_STORAGE_QUERY_PROPERTY): Hersteller und Produkt. USB-Adapter teilen den Namen oft mittendrin.
     public static string Model(string path) {
         using (SafeFileHandle h = CreateFile(path, 0u, 3u, IntPtr.Zero, 3u, 0u, IntPtr.Zero)) {
             if (h.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
@@ -66,14 +66,15 @@ public class Imager {
             try {
                 for (int i = 0; i < 1024; i++) Marshal.WriteByte(p, i, 0);
                 uint r; if (!DeviceIoControl(h, 0x2D1400, p, 12, p, 1023, out r, IntPtr.Zero)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
-                int o = Marshal.ReadInt32(p, 16); return o > 0 && o < 1000 ? Marshal.PtrToStringAnsi(IntPtr.Add(p, o)).Trim() : "";
+                string t = ""; foreach (int f in new int[] { 12, 16 }) { int o = Marshal.ReadInt32(p, f); if (o > 0 && o < 1000) t += " " + Marshal.PtrToStringAnsi(IntPtr.Add(p, o)); } return t.Trim();
             } finally { Marshal.FreeHGlobal(p); }
         }
     }
+    public static bool Passt(string name, string modell) { string a = System.Text.RegularExpressions.Regex.Replace(name, @"\s", ""), b = System.Text.RegularExpressions.Regex.Replace(modell, @"\s", ""); return b.Length >= 3 && a.IndexOf(b, StringComparison.OrdinalIgnoreCase) >= 0; }
     // Setzt die Platte in Windows auf "offline" und "schreibgeschuetzt", damit Windows sie nicht mehr einbindet.
     // Das ist eine Einstellung in Windows, auf der Platte selbst wird nichts geschrieben.
     public static void Quiet(string path, string modell) {
-        if (modell == "" || Model(path).IndexOf(modell, StringComparison.OrdinalIgnoreCase) < 0) throw new Exception("Falsche Platte: " + Model(path));
+        if (!Passt(Model(path), modell)) throw new Exception("Falsche Platte: " + Model(path));
         using (SafeFileHandle h = CreateFile(path, 0xC0000000u, 3u, IntPtr.Zero, 3u, 0u, IntPtr.Zero)) {
             if (h.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             IntPtr p = Marshal.AllocHGlobal(40);
@@ -222,8 +223,9 @@ public class Imager {
         return p > 0 && p < Size ? (int)(p / Chunk) : 0;
     }
     // Datenbereiche (Byte-Position, Laenge) eines Systemeintrags: 0 = Inhaltsverzeichnis, 6 = Belegungskarte
+    long extReal = 0;
     List<long[]> Extents(int rec) {
-        var res = new List<long[]>(); byte[] b = new byte[512]; img.Position = 0; img.Read(b, 0, 512);
+        extReal = 0; var res = new List<long[]>(); byte[] b = new byte[512]; img.Position = 0; img.Read(b, 0, 512);
         long cl = b[13] * BitConverter.ToUInt16(b, 11), mft = BitConverter.ToInt64(b, 48) * cl;
         int rs = (sbyte)b[64] < 0 ? 1 << -(sbyte)b[64] : (int)(b[64] * cl);
         long off = mft + (long)rec * rs; if (off / Chunk >= n || map[off / Chunk] != 1) return res;
@@ -236,7 +238,7 @@ public class Imager {
             uint t = BitConverter.ToUInt32(b, p); if (t == 0xFFFFFFFF) break;
             int len = BitConverter.ToInt32(b, p + 4); if (len < 24 || p + len > rs) break;
             if (t == 0x80 && b[p + 8] != 0 && b[p + 9] == 0) {
-                int q = p + BitConverter.ToUInt16(b, p + 32), end = p + len; long lcn = 0;
+                int q = p + BitConverter.ToUInt16(b, p + 32), end = p + len; long lcn = 0; if (p + 56 <= rs && BitConverter.ToInt64(b, p + 16) == 0) extReal = BitConverter.ToInt64(b, p + 48);
                 while (q < end && b[q] != 0) {
                     int l = b[q] & 15, o = b[q] >> 4; q++; if (l == 0 || l > 8 || o == 0 || o > 7 || q + l + o > end) break;
                     long c = 0, d = 0; for (int i = 0; i < l; i++) c |= (long)b[q + i] << (8 * i); q += l;
@@ -256,8 +258,8 @@ public class Imager {
         foreach (long[] x in Extents(6)) {
             for (long o = 0; o < x[1] && pos < need; o += Sector) {
                 int l = (int)Math.Min(Sector, Math.Min(x[1] - o, need - pos)); byte[] m = new byte[l];
-                if (map[(x[0] + o) / Chunk] != 1) throw new Ende("ANGEHALTEN: Belegungskarte unvollstaendig");
-                img.Position = x[0] + o; if (img.Read(m, 0, l) != l) throw new Ende("ANGEHALTEN: Belegungskarte nicht lesbar");
+                bool unklar = map[(x[0] + o) / Chunk] != 1;   // unlesbarer Teil der Karte: alles dort als belegt behandeln
+                img.Position = x[0] + o; if (img.Read(m, 0, l) != l) throw new Ende("ANGEHALTEN: Belegungskarte nicht lesbar"); if (unklar) for (int i = 0; i < l; i++) m[i] = 255;
                 for (int i = 0; i < l; i++) if (m[i] != 0) for (int k = 0; k < 8; k++) if ((m[i] >> k & 1) != 0) {
                     long a = ((pos + i) * 8 + k) * cl / Chunk, e = (((pos + i) * 8 + k + 1) * cl - 1) / Chunk;
                     for (long c = a; c <= e && c < n; c++) if (!w[c]) { w[c] = true; blocks++; }
@@ -265,7 +267,7 @@ public class Imager {
                 pos += l;
             }
         }
-        if (pos < need) throw new Ende("ANGEHALTEN: Belegungskarte unvollstaendig");
+        if (pos < need) throw new Ende("ANGEHALTEN: Belegungskarte nicht gefunden, stattdessen Grob und spaeter Fein nehmen");
         want = w; wanted = blocks;
     }
     long wanted = 0;
@@ -274,6 +276,17 @@ public class Imager {
         Scan(m0, Math.Min(n, m0 + Run), false, 2, 0, 0);
         foreach (int rec in new int[] { 0, 6 })
             foreach (long[] x in Extents(rec)) Scan((int)(x[0] / Chunk), (int)Math.Min(n, (x[0] + x[1] + Chunk - 1) / Chunk), false, 2, 0, 0);
+    }
+    // Was fehlt vom Inhaltsverzeichnis und der Belegungskarte? Nicht als "fertig" melden, wenn etwas unlesbar blieb.
+    string DirErgebnis() {
+        long[] f = new long[7]; long kurz = 0; foreach (int rec in new int[] { 0, 6 }) { var e = Extents(rec); if (e.Count == 0) return rec == 0 ? "VERZEICHNIS NICHT LESBAR: Der Anfang des Inhaltsverzeichnisses fehlt" : "VERZEICHNIS UNVOLLSTAENDIG: Belegungskarte nicht gefunden"; foreach (long[] x in e) for (long c = x[0] / Chunk; c * Chunk < x[0] + x[1] && c < n; c++) if (map[c] != 1) f[rec]++; if (rec == 0) { long da = 0; foreach (long[] x in e) da += x[1]; kurz = Math.Max(0, extReal - da); } }
+        string t = ""; if (f[0] > 0) t += f[0] * 64 + " KB der Dateiliste nicht lesbar, Dateien koennen fehlen. "; if (f[6] > 0) t += f[6] * 64 + " KB der Belegungskarte nicht lesbar, Belegt liest dort vorsichtshalber alles. "; if (kurz > 0) t += "Dateiliste stark zerstueckelt, der Rest kommt erst mit Belegt. ";
+        return t == "" ? "VERZEICHNIS FERTIG" : "VERZEICHNIS UNVOLLSTAENDIG: " + t.Trim();
+    }
+    // Ein defekter Sektor soll nicht gleich 1 MB Verzeichnis kosten: Fehlerstellen dort einmal in 64 KB nachlesen
+    void DirFein() {
+        want = new bool[n]; wanted = 0; wantName = "Verzeichnis"; foreach (int rec in new int[] { 0, 6 }) foreach (long[] x in Extents(rec)) for (long c = x[0] / Chunk; c * Chunk < x[0] + x[1] && c < n; c++) if (!want[c]) { want[c] = true; wanted++; }
+        Chunks();
     }
     void Zaeh() { zaeh = true; zaehSeit = sw.Elapsed.TotalSeconds; zaehGut = goodBytes; }
     void Chunks() {
@@ -284,6 +297,7 @@ public class Imager {
             Tick();
         }
     }
+    static int haenger = -1;
     void Sectors() {
         for (int i = 0; i < n; i++) {
             if (map[i] != 3 || (want != null && !want[i])) continue;
@@ -292,8 +306,9 @@ public class Imager {
                 int l = Math.Min(Sector, len - o); long rel = (long)i * Chunk + o;
                 if (ReadAt(rel, l) == 0) Write(rel, l); else bad++;
             }
+            // Antwortet die Platte nicht mehr, den Block spaeter noch einmal versuchen. Erst beim zweiten Aufhaenger an derselben Stelle aufgeben.
+            if (bad > 0) try { Probe(); } catch (Weg) { if (haenger == i) map[i] = 4; haenger = i; throw; }
             badSectors += bad; map[i] = (byte)(bad == 0 ? 1 : 4);
-            if (bad > 0) Probe();
             Tick();
         }
     }
@@ -321,7 +336,8 @@ public class Imager {
                 for (int j = 0; j < Math.Min(n, Run); j++) if (map[j] == 2 || map[j] == 5) map[j] = 0;
                 pass = "1 Anfang der Partition"; Status("LAEUFT"); Scan(0, Math.Min(n, Run), false, 0, Run, Run);
                 m0 = MftChunk(); m1 = Math.Min(n, m0 + 8192);
-                if (DirOnly) { pass = "Nur Inhaltsverzeichnis"; Status("LAEUFT"); ReadDir(m0); throw new Ende("VERZEICHNIS FERTIG"); }
+                if (DirOnly) { pass = "Nur Inhaltsverzeichnis"; Status("LAEUFT"); ReadDir(m0);
+                    DirFein(); throw new Ende(DirErgebnis()); }
                 if (Sample) {
                     pass = "Stichproben"; Status("LAEUFT");
                     for (int i = SampleStart; i + Run <= n; i += SampleStep) Scan(i, i + Run, false, 2, 0, 0);
@@ -339,7 +355,7 @@ public class Imager {
                     throw new Ende("BEREICH FERTIG");
                 }
                 if (UsedOnly) {
-                    pass = "Inhaltsverzeichnis"; Status("LAEUFT"); ReadDir(m0); LoadUsed();
+                    pass = "Inhaltsverzeichnis"; Status("LAEUFT"); ReadDir(m0); DirFein(); want = null; wantName = "Belegte Daten"; LoadUsed();
                     pass = "Belegte Bereiche vorwaerts"; Scan(0, n, false, 0, 256 << (2 * Boost), 16384);
                     pass = "Belegte Bereiche rueckwaerts"; Scan(0, n, true, 1, 64, 1024);
                     Zaeh(); pass = "Belegte Bereiche, restliche Stellen"; Scan(0, n, false, 2, 0, 0);
@@ -370,7 +386,9 @@ public class Imager {
 '@
 
 function Find-Platte {
-    $d = @(Get-Disk | Where-Object { $_.FriendlyName -like "*$Modell*" })
+    $zielNr = (Get-Partition -DriveLetter ([IO.Path]::GetPathRoot($Ziel).Substring(0, 1))).DiskNumber
+    $alle = @(Get-Disk | Where-Object { [Imager]::Passt($_.FriendlyName, $Modell) }); $d = @($alle | Where-Object { $_.Number -ne $zielNr })
+    if ($alle.Count -and -not $d.Count) { throw "Nur die Zielplatte passt auf '$Modell'. Ist die defekte Platte angesteckt und liegt das Ziel auf der neuen?" }
     if ($d.Count -ne 1) { throw "Erwartet genau eine Platte mit Modell '$Modell', gefunden: $($d.Count)" }
     if ($d[0].IsBoot -or $d[0].IsSystem) { throw 'Das ist die Windows-Platte. Abbruch.' }
     return $d[0]
@@ -384,27 +402,29 @@ function Open-Quelle($S) {
         else {
             $d = Find-Platte; $groesse = $d.Size; $x.SektorGroesse = $d.LogicalSectorSize
             $pfad = "\\.\PhysicalDrive$($d.Number)"
-            if ([Imager]::Model($pfad).IndexOf($Modell.Trim(), [StringComparison]::OrdinalIgnoreCase) -lt 0) { throw 'Modell der Platte stimmt nicht.' }
-            $zp = Get-Partition -DriveLetter ([IO.Path]::GetPathRoot($Ziel).Substring(0, 1))
-            if ($zp.DiskNumber -eq $d.Number) { throw 'Das Ziel liegt auf der defekten Platte. Abbruch.' }
+            $geraet = [Imager]::Model($pfad); if (-not [Imager]::Passt($geraet, $Modell)) { throw "Modell der Platte stimmt nicht: '$geraet' statt '$Modell'." }
+            if ($groesse -le 0) { throw 'Die Platte meldet noch keine Groesse.' }
             # Beim Fortsetzen muss es dieselbe Platte sein
             $kennung = "$($d.FriendlyName.Trim())|$groesse"; $merk = Join-Path $Ziel 'Quelle.txt'
-            if (Test-Path -LiteralPath $merk) { if ((Get-Content -LiteralPath $merk -TotalCount 1) -ne $kennung) { throw "Andere Platte als beim letzten Mal: $kennung" } } else { $kennung | Out-File -LiteralPath $merk -Encoding utf8 }
+            if (Test-Path -LiteralPath $merk) { if ((Get-Content -LiteralPath $merk -TotalCount 1) -ne $kennung) { throw "Andere Platte als beim letzten Mal: $kennung" } }
             if ($Ruhigstellen -and -not ($d.IsOffline -and $d.IsReadOnly)) {
                 try { [Imager]::Quiet($pfad, $Modell.Trim()); Write-Host 'Windows laesst die defekte Platte jetzt in Ruhe (offline, schreibgeschuetzt).' }
                 catch { Write-Host "Hinweis: Offline-Schalten nicht moeglich: $($_.Exception.Message)" }
             }
         }
         $x.Open($pfad); $x.FindPartition($groesse)
+        if (-not $TestQuelle -and -not (Test-Path -LiteralPath $merk)) { $kennung | Out-File -LiteralPath $merk -Encoding utf8 }
         return $x
     } catch { $x.Close(); throw }
 }
-function Wait-Quelle($S, [int]$Minuten) {
+function Wait-Quelle($S, [int]$Minuten, [switch]$Start) {
+    # Beim Start wird nur auf eine fehlende oder nicht bereite Platte gewartet. Nach einem Ausfall kann auch die Partitionstabelle voruebergehend unlesbar sein.
+    $sofort = 'Abbruch'; if ($Start) { $sofort += '|Andere Platte|Nur die Zielplatte|Modell der Platte stimmt nicht|Partition \d+ nicht gefunden|Weder GPT noch MBR|GPT beschaedigt|4-KB-Grenze|ueber das Ende der Platte' }
     $bis = (Get-Date).AddMinutes($Minuten); $gemeldet = ''
     while ($true) {
-        if (Test-Path -LiteralPath "$Ziel\P$($S.Nr)_STOPP.txt") { throw 'Stopp-Datei gefunden.' }
+        if (-not $TestQuelle -and (Test-Path -LiteralPath "$Ziel\P$($S.Nr)_STOPP.txt")) { throw 'Stopp-Datei gefunden.' }
         try { return (Open-Quelle $S) } catch {
-            if ($TestQuelle -or $_.Exception.Message -match 'Abbruch|Andere Platte' -or (Get-Date) -gt $bis) { throw }
+            if ($_.Exception.Message -match $sofort -or (Get-Date) -gt $bis) { throw }
             if ($gemeldet -ne $_.Exception.Message) { $gemeldet = $_.Exception.Message; Write-Host "$(Get-Date -Format HH:mm) Warte auf die defekte Platte: $gemeldet" }
             Start-Sleep 10
         }
@@ -416,7 +436,7 @@ function Save-Schritt($S) {
         [void](New-Item -ItemType Directory -Force $Ziel)
         if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Ziel)).DriveFormat -ne 'NTFS') { throw 'Das Ziel muss mit NTFS formatiert sein.' }
         if (Test-Path -LiteralPath $ab) { Remove-Item -LiteralPath $ab }
-        $im = if ($TestQuelle) { Open-Quelle $S } else { Wait-Quelle $S 60 }
+        $im = Wait-Quelle $S 60 -Start
         if ($TestAusfall -ge 0) { $im.TestKill = $TestAusfall }
         Write-Host "$(Get-Date -Format HH:mm) Partition $($S.Nr) wird gelesen. Bitte dieses Fenster offen lassen und nicht hineinklicken."
         while ($true) {
@@ -426,7 +446,7 @@ function Save-Schritt($S) {
             if ($im.Gained -lt 50MB) { $ohneGewinn++ } else { $ohneGewinn = 0 }
             $im.Close(); $im = $null
             if ($ohneGewinn -ge 5) { throw 'Platte faellt ohne Fortschritt immer wieder aus.' }
-            Write-Host "$(Get-Date -Format HH:mm) Platte antwortet nicht (Ausfall $ausfaelle). Bitte Strom der DEFEKTEN Platte trennen, 30 Sekunden warten, wieder anstecken. Es geht dann von selbst weiter."
+            Write-Host "$(Get-Date -Format HH:mm) Platte antwortet nicht (Ausfall $ausfaelle). Bitte USB-Kabel der DEFEKTEN Platte ziehen (und das Netzteil, falls sie eins hat), 30 Sekunden warten, wieder anstecken. Die Zielplatte nicht anfassen. Es geht dann von selbst weiter."
             if (-not $TestQuelle) { [Console]::Beep(880, 700); Start-Sleep 10 }
             $im = Wait-Quelle $S $WarteMinuten
             $im.Boost = $ohneGewinn
@@ -435,8 +455,14 @@ function Save-Schritt($S) {
     } catch {
         $m = "Partition $($S.Nr): ABGEBROCHEN: " + $_.Exception.Message
         Write-Host $m
-        if (Test-Path -LiteralPath $Ziel) { "$(Get-Date) $m" | Out-File -LiteralPath $ab -Encoding utf8 }
+        $script:abbrueche++
+        if (Test-Path -LiteralPath $Ziel) {
+            "$(Get-Date) $m" | Out-File -LiteralPath $ab -Encoding utf8
+            $st = Join-Path $Ziel "P$($S.Nr)_Status.txt"; $alt = if (Test-Path -LiteralPath $st) { "`r`nStand davor:`r`n" + (Get-Content -LiteralPath $st -Raw) } else { '' }
+            "$(Get-Date)`r`nERGEBNIS: ABGEBROCHEN: $($_.Exception.Message)$alt" | Out-File -LiteralPath $st -Encoding utf8
+        }
     } finally { if ($im) { $im.Close() } }
 }
-foreach ($s in $schritte) { Write-Host "Schritt: $($s.Text)"; Save-Schritt $s }
+$abbrueche = 0; foreach ($s in $schritte) { Write-Host "Schritt: $($s.Text)"; Save-Schritt $s }
+if ($abbrueche) { Write-Host "ACHTUNG: $abbrueche Schritt(e) abgebrochen, Grund siehe oben." }
 Write-Host 'ALLES BEENDET. Das Fenster kann geschlossen werden.'
