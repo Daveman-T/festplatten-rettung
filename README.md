@@ -39,7 +39,7 @@ Auf die defekte Platte wird nichts geschrieben. Alle Programme liegen als lesbar
 
 ## Selbst testen
 
-Beide Tests legen nur vorübergehend Dateien im Temp-Ordner an und berühren keine echte Platte:
+Die Tests prüfen das Sichern samt simulierten Defekten und Ausfällen sowie das Herausholen vorhandener, gelöschter und alter Dateien. Sie legen nur vorübergehend Dateien im Temp-Ordner an und berühren keine echte Platte:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File festplatten-rettung\scripts\selbsttest.ps1
